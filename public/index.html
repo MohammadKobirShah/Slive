@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Slive — IPTV Relay</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --acc:#e50914; --fg:#e6edf3; --mut:#8b949e; --bd:#21262d; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:12px 18px; background:var(--panel); border-bottom:1px solid var(--bd); display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:18px; letter-spacing:.5px; margin-right:auto; }
+  header h1 span { color:var(--acc); }
+  .wrap { display:grid; grid-template-columns:320px 1fr; height:calc(100vh - 54px); }
+  .side { background:var(--panel); border-right:1px solid var(--bd); overflow-y:auto; overscroll-behavior:contain; }
+  .search { padding:10px; position:sticky; top:0; z-index:2; background:var(--panel); border-bottom:1px solid var(--bd); }
+  .search input { width:100%; padding:8px 11px; border-radius:8px; border:1px solid #30363d; background:#0d1117; color:var(--fg); outline:none; }
+  .search input:focus { border-color:var(--acc); }
+  .group { padding:6px 14px; font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:1px; color:var(--mut); background:#11161d; position:sticky; top:54px; z-index:1; }
+  .ch { padding:9px 14px; cursor:pointer; border-bottom:1px solid #1b2128; display:flex; gap:10px; align-items:center; transition:background .12s ease; user-select:none; }
+  .ch:hover { background:#1c232c; }
+  .ch.active { background:#242e3a; border-left:3px solid var(--acc); padding-left:11px; }
+  .ch img, .ch .badge { width:34px; height:34px; border-radius:7px; flex-shrink:0; }
+  .ch img { object-fit:cover; background:#222; }
+  .ch .badge { background:#21262d; color:#c9d1d9; font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center; letter-spacing:.5px; }
+  .ch .nm { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .main { padding:18px; overflow-y:auto; display:flex; flex-direction:column; }
+  video { width:100%; max-height:74vh; background:#000; border-radius:10px; aspect-ratio:16/9; outline:none; }
+  .meta { color:var(--fg); font-weight:600; margin:12px 0 4px; font-size:15px; }
+  .submeta { color:var(--mut); font-size:12px; }
+  .bar { margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .pill { background:#21262d; border:1px solid #30363d; padding:5px 11px; border-radius:999px; color:var(--mut); font-size:12px; }
+  .pill.ok { color:#3fb950; border-color:#238636; }
+  .pill.warn { color:#d29922; border-color:#9e6a03; }
+  button.pill { cursor:pointer; color:var(--fg); font:inherit; font-size:12px; }
+  button.pill:hover { background:#30363d; }
+  .token { padding:10px 18px; background:#1a1414; border-bottom:1px solid #3d2424; display:flex; gap:8px; align-items:center; }
+  .token input { padding:7px 9px; border-radius:7px; border:1px solid #444; background:#0d1117; color:var(--fg); width:240px; }
+  .token button { padding:7px 14px; border-radius:7px; border:1px solid #30363d; background:var(--acc); color:#fff; font-weight:600; cursor:pointer; }
+  .empty { color:var(--mut); padding:40px 20px; text-align:center; }
+  @media (max-width: 780px) {
+    .wrap { grid-template-columns:1fr; grid-template-rows:auto 1fr; height:calc(100vh - 54px); }
+    .main { padding:10px; overflow:visible; }
+    .side { border-right:none; border-top:1px solid var(--bd); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>SL<span>IVE</span> Relay</h1>
+  <span class="pill" id="proxypill">proxy: …</span>
+  <span class="pill" id="countpill">channels: …</span>
+</header>
+
+<div id="tokenbar" class="token" style="display:none">
+  <label for="token">Access token:</label>
+  <input id="token" placeholder="paste token" />
+  <button onclick="saveAndLoad()">Unlock</button>
+</div>
+
+<div class="wrap">
+  <div class="side">
+    <div class="search"><input id="q" placeholder="Search channels… (press /)" oninput="render()" /></div>
+    <div id="list"><div class="empty">Loading…</div></div>
+  </div>
+  <div class="main">
+    <video id="v" controls autoplay playsinline></video>
+    <div class="meta" id="meta">Select a channel on the left.</div>
+    <div class="bar">
+      <button class="pill" type="button" onclick="copyM3U()">Copy Playlist M3U</button>
+      <button class="pill" type="button" id="copychbtn" onclick="copyChannelUrl()" style="display:none">Copy Stream URL</button>
+      <span class="pill" id="statuspill">idle</span>
+    </div>
+  </div>
+</div>
+
+<script>
+let CHANNELS = [];
+let activeChannel = null;
+let hls = null;
+let lastMediaRecover = 0;
+let lastCodecSwap = 0;
+let hoverTimer = null;
+const warmedIds = new Set();
+
+const tokenInput = document.getElementById('token');
+try {
+  const savedTok = sessionStorage.getItem('slive_token');
+  if (savedTok) tokenInput.value = savedTok;
+} catch {}
+
+function currentToken() {
+  return tokenInput.value.trim();
+}
+
+function withToken(rawUrl) {
+  const t = currentToken();
+  if (!t) return rawUrl;
+  const u = new URL(rawUrl, location.origin);
+  if (!u.searchParams.has('token')) u.searchParams.set('token', t);
+  return u.toString();
+}
+
+function setStatus(text, kind) {
+  const el = document.getElementById('statuspill');
+  el.textContent = text;
+  el.className = 'pill' + (kind ? ' ' + kind : '');
+}
+
+function saveAndLoad() {
+  try { sessionStorage.setItem('slive_token', currentToken()); } catch {}
+  loadChannels();
+}
+
+function initials(name) {
+  return (name || 'TV')
+    .replace(/[^A-Za-z0-9 ]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(w => w[0] || '')
+    .join('')
+    .toUpperCase() || 'TV';
+}
+
+function warmChannel(c) {
+  if (!c || warmedIds.has(c.id)) return;
+  warmedIds.add(c.id);
+  const streamUrl = withToken(c.liveUrl || c.url);
+  fetch(streamUrl, { method: 'HEAD' }).catch(() => {});
+}
+
+async function loadChannels() {
+  const list = document.getElementById('list');
+  list.textContent = '';
+  const loading = document.createElement('div');
+  loading.className = 'empty';
+  loading.textContent = 'Loading…';
+  list.appendChild(loading);
+
+  try {
+    const t = currentToken();
+    const r = await fetch('/api/channels' + (t ? '?token=' + encodeURIComponent(t) : ''));
+    if (r.status === 403) {
+      document.getElementById('tokenbar').style.display = 'flex';
+      loading.textContent = 'Access token required — enter it above.';
+      return;
+    }
+    document.getElementById('tokenbar').style.display = 'none';
+    const data = await r.json();
+    CHANNELS = data.channels || [];
+    document.getElementById('proxypill').textContent = 'proxy: ' + (data.proxy || '?');
+    document.getElementById('countpill').textContent = 'channels: ' + CHANNELS.length;
+    render();
+
+    try {
+      const lastId = sessionStorage.getItem('slive_last_ch');
+      const found = lastId && CHANNELS.find(x => x.id === lastId);
+      if (found && !activeChannel) play(found);
+    } catch {}
+  } catch (e) {
+    loading.textContent = 'Error: ' + e.message;
+  }
+}
+
+function render() {
+  const q = document.getElementById('q').value.toLowerCase().trim();
+  const list = document.getElementById('list');
+  list.textContent = '';
+
+  const flat = CHANNELS.filter(c =>
+    c.name.toLowerCase().includes(q) || (c.group || '').toLowerCase().includes(q)
+  );
+  if (!flat.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'No channels match.';
+    list.appendChild(empty);
+    return;
+  }
+
+  const groups = {};
+  flat.forEach(c => { (groups[c.group || 'Live'] = groups[c.group || 'Live'] || []).push(c); });
+
+  const frag = document.createDocumentFragment();
+  Object.keys(groups).sort().forEach(g => {
+    const h = document.createElement('div');
+    h.className = 'group';
+    h.textContent = g;
+    frag.appendChild(h);
+
+    groups[g].forEach(c => {
+      const d = document.createElement('div');
+      d.className = 'ch' + (activeChannel && c.id === activeChannel.id ? ' active' : '');
+      d.dataset.id = c.id;
+      d.onclick = () => play(c);
+      d.onmouseenter = () => {
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => warmChannel(c), 120);
+      };
+      d.onmouseleave = () => clearTimeout(hoverTimer);
+
+      const badge = document.createElement('div');
+      badge.className = 'badge';
+      badge.textContent = initials(c.name);
+
+      if (c.logo && /^https?:\/\//i.test(c.logo)) {
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.alt = '';
+        img.src = c.logo;
+        img.onerror = () => img.replaceWith(badge);
+        d.appendChild(img);
+      } else {
+        d.appendChild(badge);
+      }
+
+      const nm = document.createElement('div');
+      nm.className = 'nm';
+      nm.textContent = c.name;
+      d.appendChild(nm);
+      frag.appendChild(d);
+    });
+  });
+
+  list.appendChild(frag);
+}
+
+function play(c) {
+  activeChannel = c;
+  try { sessionStorage.setItem('slive_last_ch', c.id); } catch {}
+  document.querySelectorAll('.ch').forEach(el => {
+    el.classList.toggle('active', el.dataset.id === c.id);
+  });
+
+  const v = document.getElementById('v');
+  document.getElementById('meta').textContent = c.name + ' — ' + (c.group || 'Live');
+  document.getElementById('copychbtn').style.display = 'inline-block';
+  setStatus('connecting…', 'warn');
+
+  if (hls) {
+    hls.destroy();
+    hls = null;
+  }
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+
+  const streamUrl = withToken(c.liveUrl || c.url);
+
+  if (window.Hls && Hls.isSupported()) {
+    hls = new Hls({
+      enableWorker: true,
+      lowLatencyMode: false,
+      backBufferLength: 30,
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      liveSyncDurationCount: 3,
+      liveMaxLatencyDurationCount: 8,
+      maxFragLookUpTolerance: 0.25,
+      manifestLoadingTimeOut: 15000,
+      manifestLoadingMaxRetry: 6,
+      levelLoadingTimeOut: 15000,
+      levelLoadingMaxRetry: 6,
+      fragLoadingTimeOut: 20000,
+      fragLoadingMaxRetry: 6,
+      xhrSetup: (xhr) => {
+        const t = currentToken();
+        if (t) xhr.setRequestHeader('x-token', t);
+      },
+    });
+    hls.loadSource(streamUrl);
+    hls.attachMedia(v);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      setStatus('live', 'ok');
+      v.play().catch(() => setStatus('ready (click play)', ''));
+    });
+    hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+      const h = v.videoHeight;
+      setStatus(h ? `live · ${h}p` : 'live', 'ok');
+    });
+    hls.on(Hls.Events.ERROR, (_, d) => {
+      if (!d.fatal) return;
+      if (d.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        setStatus('reconnecting…', 'warn');
+        hls.startLoad();
+      } else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        const now = Date.now();
+        setStatus('recovering media…', 'warn');
+        if (now - lastMediaRecover > 3000) {
+          lastMediaRecover = now;
+          hls.recoverMediaError();
+        } else if (now - lastCodecSwap > 3000) {
+          lastCodecSwap = now;
+          hls.swapAudioCodec();
+          hls.recoverMediaError();
+        }
+      } else {
+        setStatus('error: ' + d.details, '');
+      }
+    });
+  } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+    v.src = streamUrl;
+    v.onloadedmetadata = () => setStatus('live', 'ok');
+    v.play().catch(() => setStatus('ready (click play)', ''));
+  } else {
+    setStatus('HLS not supported in this browser', '');
+  }
+}
+
+function copyM3U() {
+  const t = currentToken();
+  const url = location.origin + '/playlist.m3u' + (t ? '?token=' + encodeURIComponent(t) : '');
+  navigator.clipboard.writeText(url).then(() => setStatus('Playlist M3U copied', 'ok'));
+}
+
+function copyChannelUrl() {
+  if (!activeChannel) return;
+  const url = withToken(activeChannel.liveUrl || activeChannel.url);
+  navigator.clipboard.writeText(url).then(() => setStatus('Stream URL copied', 'ok'));
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+    e.preventDefault();
+    document.getElementById('q').focus();
+  }
+});
+
+loadChannels();
+</script>
+</body>
+</html>
