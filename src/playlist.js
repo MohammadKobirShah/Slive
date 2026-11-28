@@ -5,6 +5,7 @@ const {
   SOURCE_PLAYLIST_URL,
   SOURCE_FETCH_HEADERS,
   SOURCE_REFRESH_MIN,
+  SOURCE_FETCH_TIMEOUT_MS,
   TOKEN_REFRESH_BEFORE,
 } = require('./config');
 
@@ -23,7 +24,7 @@ function parseExpFromText(text, url) {
   // Prefer the human-readable "Token Exp : 29 Nov 2026, 06:29:50 IST" line.
   const m = text.match(/Token\s*Exp\s*:\s*([^\n]+)/i);
   if (m) {
-    let s = m[1]
+    const s = m[1]
       .trim()
       .replace(/,/g, ' ')
       .replace(/\s*IST\s*$/i, ' +05:30')
@@ -32,16 +33,39 @@ function parseExpFromText(text, url) {
     const t = Date.parse(s);
     if (!isNaN(t)) return t;
   }
-  // Fallback: exp= unix-seconds param in the URL.
-  const e = String(url).match(/[?&]exp=(\d+)/);
+  // Fallback: exp= unix-seconds param in the URL or text (e.g. hdnea=exp=1795913990~...).
+  const e = String(url || text).match(/(?:[?&~]|^)exp=(\d{9,12})/);
   if (e) return parseInt(e[1], 10) * 1000;
   return 0;
+}
+
+// Extract the display title after the first comma outside double quotes on #EXTINF.
+function extractExtinfTitle(line) {
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (ch === ',' && !inQuotes) return line.slice(i + 1).trim();
+  }
+  return '';
+}
+
+// Extract a raw `name=...` query segment from `?a=1&hdnea=exp=...~acl=/*...`
+// WITHOUT running URLSearchParams (which percent-encodes `~`, `=`, `/` and breaks Akamai EdgeAuth).
+function extractRawQueryParam(search, paramName) {
+  if (!search) return '';
+  const raw = search.startsWith('?') ? search.slice(1) : search;
+  const prefix = paramName + '=';
+  for (const part of raw.split('&')) {
+    if (part.startsWith(prefix)) return part;
+  }
+  return '';
 }
 
 /**
  * Parse a provider M3U into channel objects.
  * Each channel: { id, name, tvgId, tvgName, logo, group, url, headers, origin,
- *                 originHost, streamPath, extinf }
+ *                 originHost, streamPath, masterPathname, hdneaParam, extinf }
  */
 function parseM3U(text) {
   const lines = text.split(/\r?\n/);
@@ -61,7 +85,14 @@ function parseM3U(text) {
     } catch {
       return;
     }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+
     const origin = u.protocol + '//' + u.host;
+    const hdneaParam = extractRawQueryParam(u.search, 'hdnea');
+    if (!ch.headers.cookie && hdneaParam) {
+      ch.headers.cookie = hdneaParam;
+    }
+
     let id = slugify(ch.tvgName || ch.name || ch.tvgId || u.pathname);
     if (!id) id = 'ch';
     let uniq = id;
@@ -81,6 +112,8 @@ function parseM3U(text) {
       origin,
       originHost: u.host,
       streamPath: u.pathname + u.search,
+      masterPathname: u.pathname,
+      hdneaParam,
       extinf: ch.extinf,
     });
   };
@@ -93,7 +126,7 @@ function parseM3U(text) {
       const attrRe = /([\w-]+)="([^"]*)"/g;
       let mm;
       while ((mm = attrRe.exec(line)) !== null) attrs[mm[1]] = mm[2];
-      const name = line.includes(',') ? line.slice(line.lastIndexOf(',') + 1).trim() : '';
+      const name = extractExtinfTitle(line);
       pending = {
         extinf: line,
         tvgId: attrs['tvg-id'] || '',
@@ -108,10 +141,11 @@ function parseM3U(text) {
 
     if (pending && line.startsWith('#EXTVLCOPT:')) {
       const kv = line.slice('#EXTVLCOPT:'.length).split('=');
-      const key = (kv.shift() || '').toLowerCase();
-      const val = kv.join('=');
+      const key = (kv.shift() || '').trim().toLowerCase();
+      const val = kv.join('=').trim();
       if (key === 'http-user-agent') pending.headers['user-agent'] = val;
-      else if (key === 'http-referrer') pending.headers.referer = val;
+      else if (key === 'http-referrer' || key === 'http-referer') pending.headers.referer = val;
+      else if (key === 'http-origin') pending.headers.origin = val;
       else if (key === 'http-cookie') pending.headers.cookie = val;
       continue;
     }
@@ -119,18 +153,21 @@ function parseM3U(text) {
     if (pending && line.startsWith('#EXTHTTP:')) {
       try {
         const json = JSON.parse(line.slice('#EXTHTTP:'.length).trim());
-        if (json['User-Agent']) pending.headers['user-agent'] = json['User-Agent'];
-        if (json['Referer']) pending.headers.referer = json['Referer'];
-        if (json['Origin']) pending.headers.origin = json['Origin'];
-        if (json['Cookie']) pending.headers.cookie = json['Cookie'];
+        for (const [k, v] of Object.entries(json || {})) {
+          if (typeof v !== 'string' || !v) continue;
+          const lk = k.toLowerCase();
+          if (lk === 'user-agent') pending.headers['user-agent'] = v;
+          else if (lk === 'referer' || lk === 'referrer') pending.headers.referer = v;
+          else if (lk === 'origin') pending.headers.origin = v;
+          else if (lk === 'cookie') pending.headers.cookie = v;
+        }
       } catch {
-        /* ignore malformed EXHTTP */
+        /* ignore malformed EXTHTTP */
       }
       continue;
     }
 
     if (pending && line.startsWith('#EXT-X-')) {
-      // stream-level tags we keep no state for; ignore while collecting
       continue;
     }
 
@@ -145,20 +182,30 @@ function parseM3U(text) {
   return channels;
 }
 
-// ── cached source playlist ────────────────────────────────────────────────────
-let cache = null; // { at, tokenExp, channels }
+// ── cached source playlist (O(1) lookup + Stale-While-Revalidate) ─────────────
+let cache = null; // { at, tokenExp, channels, byId: Map }
 let inflight = null;
 
 async function fetchAndParse() {
-  const res = await fetch(SOURCE_PLAYLIST_URL, {
-    headers: SOURCE_FETCH_HEADERS,
-    redirect: 'follow',
-  });
-  if (!res.ok) throw new Error('source playlist HTTP ' + res.status);
-  const text = await res.text();
-  const channels = parseM3U(text);
-  const tokenExp = parseExpFromText(text, SOURCE_PLAYLIST_URL);
-  return { at: Date.now(), tokenExp, channels };
+  const sourceUrl = process.env.SOURCE_PLAYLIST_URL || SOURCE_PLAYLIST_URL;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), SOURCE_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(sourceUrl, {
+      headers: SOURCE_FETCH_HEADERS,
+      redirect: 'follow',
+      signal: ac.signal,
+    });
+    if (!res.ok) throw new Error('source playlist HTTP ' + res.status);
+    const text = await res.text();
+    const channels = parseM3U(text);
+    const byId = new Map();
+    for (const ch of channels) byId.set(ch.id, ch);
+    const tokenExp = parseExpFromText(text, sourceUrl);
+    return { at: Date.now(), tokenExp, channels, byId };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isFresh() {
@@ -169,18 +216,45 @@ function isFresh() {
   return true;
 }
 
-async function getChannels(force = false) {
-  if (!force && isFresh()) return cache;
+function isHardExpired() {
+  if (!cache || !cache.channels.length) return true;
+  if (cache.tokenExp && Date.now() >= cache.tokenExp - 30 * 1000) return true;
+  return false;
+}
+
+function triggerRefresh() {
   if (inflight) return inflight;
   inflight = (async () => {
     try {
-      cache = await fetchAndParse();
+      const fresh = await fetchAndParse();
+      if (fresh.channels.length || !cache) {
+        cache = fresh;
+      }
+    } catch (e) {
+      // Transient provider error: keep serving previously fetched playlist
+      // instead of taking all live channels offline.
+      if (cache && cache.channels && cache.channels.length) {
+        console.warn('[slive] source refresh failed, serving stale cache:', e.message);
+        return cache;
+      }
+      throw e;
     } finally {
       inflight = null;
     }
     return cache;
   })();
   return inflight;
+}
+
+async function getChannels(force = false) {
+  if (!force && isFresh()) return cache;
+  // Stale-While-Revalidate: if we have a valid non-expired playlist in RAM,
+  // return it in 0ms and refresh asynchronously so live requests never stall.
+  if (!force && !isHardExpired()) {
+    triggerRefresh().catch(() => {});
+    return cache;
+  }
+  return triggerRefresh();
 }
 
 async function refreshIfStale() {
@@ -195,7 +269,8 @@ function appendToken(url, token) {
 /** Build the combined M3U served to players. */
 function buildCombinedPlaylist(baseUrl, authToken) {
   const lines = ['#EXTM3U'];
-  for (const ch of cache.channels) {
+  const list = cache && cache.channels ? cache.channels : [];
+  for (const ch of list) {
     lines.push(
       `#EXTINF:-1 tvg-id="${ch.tvgId}" tvg-name="${ch.tvgName}" tvg-logo="${ch.logo}" group-title="${ch.group}",${ch.name}`
     );
@@ -206,12 +281,18 @@ function buildCombinedPlaylist(baseUrl, authToken) {
   return lines.join('\n') + '\n';
 }
 
+function peekChannel(id) {
+  return cache && cache.byId ? cache.byId.get(id) || null : null;
+}
+
 module.exports = {
   getChannels,
+  peekChannel,
   refreshIfStale,
   buildCombinedPlaylist,
   appendToken,
   parseExpFromText,
+  extractRawQueryParam,
   parseM3U,
   UA,
 };

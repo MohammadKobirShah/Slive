@@ -25,13 +25,26 @@ the headers the CDN requires (`User-Agent`, `Referer`, `Origin`, `Cookie`).
   decryption key and subtitle/iframe tracks are fetched with the same headers
   (hdnea cookie etc.) via the egress proxy.
 - **Follows the master → variant server‑side** (default on): when a channel's
-  `master.m3u8` advertises variants, Slive picks the highest‑bandwidth one and
-  returns that media playlist directly, so the player skips the extra
-  master→variant round trip. Set `FOLLOW_VARIANT=false` to pass the master
-  through unchanged (so players can choose quality).
+  `master.m3u8` advertises variants, Slive picks the highest‑bandwidth video
+  variant (while preserving external `#EXT-X-MEDIA:TYPE=AUDIO` tracks for
+  demuxed multi-audio channels) and caches the variant resolution so subsequent
+  live polls take **1 upstream hop** instead of 2. Set `FOLLOW_VARIANT=false` to
+  pass the master through unchanged.
+- **High-speed, zero-stall architecture**:
+  - Persistent `keepAlive` LIFO TLS proxy tunnels (`TCP_NODELAY`) with automatic
+    retry on idle socket resets.
+  - Singleflight manifest coalescing + `#EXT-X-TARGETDURATION`-aware adaptive
+    manifest cache + stale-on-error fallback.
+  - Bounded RAM `ByteLRU` cache for AES-128 keys, init maps, and hot `.ts`/`.m4s`
+    segments (with `HTTP 206 Range` and instant `HEAD` abort).
+  - Stale-While-Revalidate source refresh + automatic `401`/`403` `hdnea` token
+    self-healing + unencoded Akamai `~/*=` query preservation.
+  - Startup warmup of source playlist and channel manifests.
 - Auto-refreshes the provider playlist before the `hdnea` token expires
   (parses the `Token Exp` line) so streams don't die after 8h.
-- Built-in **web player** (hls.js) with channel list + search.
+- Built-in **web player** (hls.js with Web Worker demux, hover-prefetch, and
+  automatic media/network recovery).
+- Permanent token-free channel endpoints (`/live/<id>.m3u8`) alongside `/ch/<id>/…`.
 - Optional `?token=` access protection.
 - Streams segments (no buffering) and caches manifests briefly.
 
@@ -75,9 +88,13 @@ See `.env.example`. Key vars:
 | `SOURCE_PLAYLIST_URL` | `https://premiumplugx.com/sony2/playlist.php?m3u` | Provider M3U |
 | `AUTH_TOKEN` | _(empty)_ | When set, signs every URL and gates `/api`,`/ch`,`/x` |
 | `PUBLIC_URL` | _(auto from request)_ | External base when behind a reverse proxy |
-| `MANIFEST_CACHE_TTL` | `5000` (ms) | Manifest cache; `0` disables |
+| `MANIFEST_CACHE_TTL` | `2000` (ms) | Manifest cache cap (auto-adapts to `0.5 * TARGETDURATION` on live playlists); `0` disables |
+| `VARIANT_CACHE_TTL` | `300000` (ms) | Caches `master.m3u8` → best variant URL so live polls skip master re-fetch |
+| `SEGMENT_CACHE_MB` | `32` (MB) | Bounded RAM LRU for AES-128 keys, init maps & hot segments; `0` disables |
 | `FOLLOW_VARIANT` | `true` | Follow master→variant server-side (skip player round trip); `false` to keep master |
-| `SOURCE_REFRESH_MIN` | `20` | Force-refresh source after N minutes |
+| `SOURCE_REFRESH_MIN` | `20` | Background-refresh source after N minutes (Stale-While-Revalidate) |
+| `UPSTREAM_TIMEOUT_MS` | `25000` (ms) | Connect / stream idle timeout per upstream request |
+| `SOURCE_FETCH_TIMEOUT_MS` | `15000` (ms) | Provider playlist fetch timeout (falls back to stale cache) |
 | `TRUST_PROXY` | `true` | Honour `X-Forwarded-*` (set `false` at the edge) |
 
 ## How the proxying works
@@ -104,8 +121,8 @@ the `hdnea` token has expired (Slive refreshes the source automatically).
 
 ## Tests
 ```bash
-npm run test:e2e       # full relay chain against a mock CDN (no external proxy)
-node tests/parse.test.js  # parses the real premiumplugx format
+npm test               # runs all 9 unit + e2e + proxy + AES + cache + auth + deep suites
+npm run test:e2e       # basic relay chain against a mock CDN
 ```
 
 ## Disclaimer

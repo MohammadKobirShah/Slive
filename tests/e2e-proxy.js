@@ -73,6 +73,7 @@ function get(port, p) {
   process.env.SOURCE_PLAYLIST_URL = 'http://127.0.0.1:' + SRC_PORT + '/playlist.m3u';
   process.env.UPSTREAM_PROXY = 'http://127.0.0.1:' + PROXY_PORT;
   process.env.MANIFEST_CACHE_TTL = '0';
+  process.env.WARMUP = 'false';
 
   const app = require('../src/server');
   const server = app.listen(0, '127.0.0.1');

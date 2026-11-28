@@ -11,7 +11,10 @@ services:
       - UPSTREAM_PROXY=http://20.235.56.94:8080
       - SOURCE_PLAYLIST_URL=https://premiumplugx.com/sony2/playlist.php?m3u
       # - AUTH_TOKEN=mysecret
-      - MANIFEST_CACHE_TTL=5000
+      - MANIFEST_CACHE_TTL=2000
+      - VARIANT_CACHE_TTL=300000
+      - SEGMENT_CACHE_MB=32
+      - FOLLOW_VARIANT=true
       - SOURCE_REFRESH_MIN=20
       - TRUST_PROXY=true
     # If you prefer a .env file, drop the environment block above and use:

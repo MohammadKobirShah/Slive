@@ -20,8 +20,11 @@ function isManifest(path, contentType) {
 
 // Build the relay URL for an absolute upstream URL.
 function buildRelayUrl(resolved, channel, publicBase, authToken) {
+  const sameOrigin = channel.origin
+    ? resolved.origin === channel.origin
+    : resolved.host === channel.originHost;
   let relay;
-  if (resolved.host === channel.originHost) {
+  if (sameOrigin) {
     relay = `${publicBase}/ch/${channel.id}${resolved.pathname}${resolved.search}`;
   } else {
     const enc = Buffer.from(resolved.href).toString('base64url');
@@ -37,7 +40,7 @@ function buildRelayUrl(resolved, channel, publicBase, authToken) {
 function rewriteUrlLine(line, absBaseUrl, channel, publicBase, authToken) {
   let resolved;
   try {
-    resolved = new URL(line, absBaseUrl);
+    resolved = new URL(line.trim(), absBaseUrl);
   } catch {
     return line;
   }
@@ -45,56 +48,57 @@ function rewriteUrlLine(line, absBaseUrl, channel, publicBase, authToken) {
   return buildRelayUrl(resolved, channel, publicBase, authToken);
 }
 
-// Rewrite URI="..." attributes inside tag lines (#EXT-X-KEY, #EXT-X-MEDIA,
-// #EXT-X-I-FRAME-STREAM-INF, etc.) so keys/subtitles/iframes are proxied too.
-const URI_RE = /URI=("([^"]*)"|'([^']*)'|[^\s,]+)/gi;
+// Rewrite URI="..." attributes inside tag lines (#EXT-X-KEY, #EXT-X-MAP,
+// #EXT-X-MEDIA, #EXT-X-I-FRAME-STREAM-INF, #EXT-X-PART, #EXT-X-PRELOAD-HINT,
+// #EXT-X-RENDITION-REPORT, #EXT-X-SESSION-KEY) without touching KEYFORMATURI.
+const URI_RE = /(^|[:,])URI=("([^"]*)"|'([^']*)'|[^\s,]+)/gi;
 function rewriteAttrUris(line, absBaseUrl, channel, publicBase, authToken) {
-  return line.replace(URI_RE, (m) => {
-    let val = m.slice(4); // strip the leading "URI="
+  return line.replace(URI_RE, (full, prefix, rawVal) => {
+    let val = rawVal;
     if (
       (val.startsWith('"') && val.endsWith('"')) ||
       (val.startsWith("'") && val.endsWith("'"))
     ) {
       val = val.slice(1, -1);
     }
-    if (!val) return m;
+    if (!val) return full;
     let resolved;
     try {
       resolved = new URL(val, absBaseUrl);
     } catch {
-      return m;
+      return full;
     }
-    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return m;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return full;
     const relay = buildRelayUrl(resolved, channel, publicBase, authToken);
-    return `URI="${relay}"`;
+    return `${prefix}URI="${relay}"`;
   });
 }
 
 /**
  * Rewrite every URL inside an HLS manifest so it points back through the relay.
  * `absBaseUrl` is the absolute upstream URL of the manifest being rewritten
- * (used to resolve relative references). `channel` provides id + originHost.
+ * (used to resolve relative references). `channel` provides id + origin.
  * `publicBase` is the externally reachable base (scheme://host[:port]).
  */
 function rewriteManifest(body, absBaseUrl, channel, publicBase, authToken) {
   const lines = body.split(/\r?\n/);
-  const out = [];
-  for (const line of lines) {
+  const out = new Array(lines.length);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     if (line.startsWith('#')) {
-      if (/URI=/i.test(line)) {
-        out.push(rewriteAttrUris(line, absBaseUrl, channel, publicBase, authToken));
-      } else {
-        out.push(line);
-      }
+      out[i] =
+        line.includes('URI=') || line.includes('uri=')
+          ? rewriteAttrUris(line, absBaseUrl, channel, publicBase, authToken)
+          : line;
       continue;
     }
     if (line.trim() === '') {
-      out.push(line);
+      out[i] = line;
       continue;
     }
-    out.push(rewriteUrlLine(line, absBaseUrl, channel, publicBase, authToken));
+    out[i] = rewriteUrlLine(line, absBaseUrl, channel, publicBase, authToken);
   }
   return out.join('\n');
 }
 
-module.exports = { rewriteManifest, isManifest };
+module.exports = { rewriteManifest, isManifest, buildRelayUrl };

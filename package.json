@@ -1,12 +1,13 @@
 {
   "name": "slive",
-  "version": "1.0.0",
-  "description": "Slive — IPTV relay/proxy. Rewrites geolocked HLS playlists and proxies streams through an upstream egress proxy (e.g. 20.235.56.94:8080).",
+  "version": "1.1.0",
+  "description": "Slive — high-speed IPTV relay/proxy. Rewrites geolocked HLS playlists and streams through an upstream egress proxy (e.g. 20.235.56.94:8080).",
   "main": "src/server.js",
   "type": "commonjs",
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "test": "node tests/run-all.js",
     "test:e2e": "node tests/e2e.js"
   },
   "engines": {
