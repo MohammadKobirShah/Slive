@@ -20,6 +20,10 @@ the headers the CDN requires (`User-Agent`, `Referer`, `Origin`, `Cookie`).
 - Rewrites a provider playlist into a single combined M3U for any IPTV player.
 - Proxies **manifests and segments** through an upstream proxy (HTTP or SOCKS
   not needed — it uses the proxy's `CONNECT` for HTTPS targets).
+- Handles **AES‑128 encrypted HLS**: `#EXT-X-KEY` (and `#EXT-X-MEDIA` subtitles,
+  `#EXT-X-I-FRAME-STREAM-INF`) URIs are rewritten through the relay too, so the
+  decryption key and subtitle/iframe tracks are fetched with the same headers
+  (hdnea cookie etc.) via the egress proxy.
 - Auto-refreshes the provider playlist before the `hdnea` token expires
   (parses the `Token Exp` line) so streams don't die after 8h.
 - Built-in **web player** (hls.js) with channel list + search.
