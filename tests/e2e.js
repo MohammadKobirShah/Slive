@@ -93,12 +93,14 @@ function get(port, p, headers) {
   const j = JSON.parse(ch.body);
   ok(j.channels.length === 1 && j.channels[0].url.includes('/ch/set/'), 'api/channels returns relay url');
 
-  // 4) master.m3u8 proxied + rewritten to variant
+  // 4) master.m3u8 is followed server-side to its (single) variant, so the
+  //    response is the media playlist (segments rewritten), no STREAM-INF left.
   const master = await get(PORT, '/ch/set/hls/live/1/SET/master.m3u8?hdnea=dummy');
   ok(master.status === 200, 'master.m3u8 proxied (200)');
-  ok(master.body.includes('/ch/set/hls/live/1/SET/720p/index.m3u8'), 'variant rewritten to relay path');
+  ok(!/#EXT-X-STREAM-INF/.test(master.body), 'master followed to variant (no STREAM-INF in response)');
+  ok(master.body.includes('/ch/set/hls/live/1/SET/720p/seg0.ts'), 'followed variant segments rewritten to relay path');
 
-  // 5) variant proxied + rewritten to segment
+  // 5) variant reachable directly + rewritten to segment
   const variant = await get(PORT, '/ch/set/hls/live/1/SET/720p/index.m3u8');
   ok(variant.body.includes('/ch/set/hls/live/1/SET/720p/seg0.ts'), 'segment rewritten to relay path');
 

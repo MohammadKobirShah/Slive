@@ -86,7 +86,7 @@ function get(port, p) {
   ok(JSON.parse(heal.body).proxy === 'http://127.0.0.1:' + PROXY_PORT, 'relay reports upstream proxy');
 
   const master = await get(PORT, '/ch/set/hls/live/1/SET/master.m3u8?hdnea=dummy');
-  ok(master.status === 200 && master.body.includes('/ch/set/hls/live/1/SET/720p/index.m3u8'), 'master proxied + rewritten via upstream proxy');
+  ok(master.status === 200 && !/#EXT-X-STREAM-INF/.test(master.body) && master.body.includes('/ch/set/hls/live/1/SET/720p/seg0.ts'), 'master followed to variant + proxied via upstream proxy');
 
   const variant = await get(PORT, '/ch/set/hls/live/1/SET/720p/index.m3u8');
   ok(variant.body.includes('URI="') && /key\.bin/.test(variant.body), 'variant (AES-128 key) proxied');

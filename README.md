@@ -24,6 +24,11 @@ the headers the CDN requires (`User-Agent`, `Referer`, `Origin`, `Cookie`).
   `#EXT-X-I-FRAME-STREAM-INF`) URIs are rewritten through the relay too, so the
   decryption key and subtitle/iframe tracks are fetched with the same headers
   (hdnea cookie etc.) via the egress proxy.
+- **Follows the master → variant server‑side** (default on): when a channel's
+  `master.m3u8` advertises variants, Slive picks the highest‑bandwidth one and
+  returns that media playlist directly, so the player skips the extra
+  master→variant round trip. Set `FOLLOW_VARIANT=false` to pass the master
+  through unchanged (so players can choose quality).
 - Auto-refreshes the provider playlist before the `hdnea` token expires
   (parses the `Token Exp` line) so streams don't die after 8h.
 - Built-in **web player** (hls.js) with channel list + search.
@@ -71,6 +76,7 @@ See `.env.example`. Key vars:
 | `AUTH_TOKEN` | _(empty)_ | When set, signs every URL and gates `/api`,`/ch`,`/x` |
 | `PUBLIC_URL` | _(auto from request)_ | External base when behind a reverse proxy |
 | `MANIFEST_CACHE_TTL` | `5000` (ms) | Manifest cache; `0` disables |
+| `FOLLOW_VARIANT` | `true` | Follow master→variant server-side (skip player round trip); `false` to keep master |
 | `SOURCE_REFRESH_MIN` | `20` | Force-refresh source after N minutes |
 | `TRUST_PROXY` | `true` | Honour `X-Forwarded-*` (set `false` at the edge) |
 

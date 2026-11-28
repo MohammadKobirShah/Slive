@@ -9,6 +9,7 @@ const {
   PUBLIC_URL,
   TRUST_PROXY,
   MANIFEST_CACHE_TTL,
+  FOLLOW_VARIANT,
 } = require('./config');
 const playlist = require('./playlist');
 const { upstreamRequest, readBuffer } = require('./upstream');
@@ -44,6 +45,39 @@ function corsHeaders(res) {
   res.set('Access-Control-Allow-Headers', '*');
 }
 
+// A master playlist advertises variants via #EXT-X-STREAM-INF (not I-FRAME ones).
+function isMasterPlaylist(body) {
+  return /#EXT-X-STREAM-INF:/.test(body);
+}
+
+// Pick the highest-BANDWIDTH variant URI from a master playlist and resolve it
+// against the master's absolute URL. Returns null if there's no variant.
+function selectVariant(body, baseUrlStr) {
+  const lines = body.split(/\r?\n/);
+  let best = null;
+  let bestBw = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+    const m = line.match(/BANDWIDTH=(\d+)/i);
+    const bw = m ? parseInt(m[1], 10) : 0;
+    let j = i + 1;
+    while (j < lines.length && (lines[j].startsWith('#') || lines[j].trim() === '')) j++;
+    if (j >= lines.length) continue;
+    const uri = lines[j].trim();
+    if (bw >= bestBw) {
+      bestBw = bw;
+      best = uri;
+    }
+  }
+  if (!best) return null;
+  try {
+    return new URL(best, baseUrlStr).toString();
+  } catch {
+    return null;
+  }
+}
+
 // ── proxy core (shared by /ch and /x) ──────────────────────────────────────────
 async function proxyChannel(req, res, channel, upstreamUrl, label) {
   const headers = { ...channel.headers };
@@ -63,19 +97,32 @@ async function proxyChannel(req, res, channel, upstreamUrl, label) {
   corsHeaders(res);
 
   if (isManifest(upstreamUrl, contentType)) {
-    const buf = await readBuffer(resUp);
+    let body = (await readBuffer(resUp)).toString('utf8');
+    let base = upstreamUrl;
+
+    // Follow the master -> variant server-side so the player gets a media
+    // playlist directly (no extra master->variant round trip).
+    if (FOLLOW_VARIANT && isMasterPlaylist(body)) {
+      const variantUrl = selectVariant(body, base);
+      if (variantUrl) {
+        try {
+          const vRes = await upstreamRequest(variantUrl, headers, 'GET');
+          if (vRes.statusCode < 400) {
+            body = (await readBuffer(vRes)).toString('utf8');
+            base = variantUrl;
+          }
+        } catch {
+          /* fall back to returning the master as-is */
+        }
+      }
+    }
+
     const cacheKey = upstreamUrl.split('?')[0] + (channel.id || '');
     if (MANIFEST_CACHE_TTL > 0) {
-      manifestCache.set(cacheKey, { exp: Date.now() + MANIFEST_CACHE_TTL, body: buf });
+      manifestCache.set(cacheKey, { exp: Date.now() + MANIFEST_CACHE_TTL, body, base });
     }
     const pub = baseUrl(req);
-    const rewritten = rewriteManifest(
-      buf.toString('utf8'),
-      upstreamUrl,
-      channel,
-      pub,
-      AUTH_TOKEN
-    );
+    const rewritten = rewriteManifest(body, base, channel, pub, AUTH_TOKEN);
     res.status(200);
     res.set('Content-Type', 'application/vnd.apple.mpegurl');
     res.set('Cache-Control', 'no-cache');
@@ -220,7 +267,7 @@ app.get('/ch/:id/*', requireToken, async (req, res) => {
   const cached = cachedManifest(key);
   if (cached && isManifest(upstreamUrl, '')) {
     const pub = baseUrl(req);
-    const rewritten = rewriteManifest(cached.toString('utf8'), upstreamUrl, ch, pub, AUTH_TOKEN);
+    const rewritten = rewriteManifest(cached.body.toString('utf8'), cached.base || upstreamUrl, ch, pub, AUTH_TOKEN);
     corsHeaders(res);
     res.set('Content-Type', 'application/vnd.apple.mpegurl');
     res.set('Cache-Control', 'no-cache');

@@ -37,6 +37,12 @@ const TOKEN_REFRESH_BEFORE = 15 * 60 * 1000;
 // the CDN while players poll live playlists. Set 0 to disable.
 const MANIFEST_CACHE_TTL = parseInt(process.env.MANIFEST_CACHE_TTL || '5000', 10);
 
+// When a fetched manifest is a *master* playlist (has #EXT-X-STREAM-INF), follow
+// the highest-bandwidth variant server-side and return that media playlist
+// directly. This skips the extra master->variant round trip in the player.
+// Set to "false" to keep the master so the player can choose quality.
+const FOLLOW_VARIANT = process.env.FOLLOW_VARIANT !== 'false';
+
 // Honour X-Forwarded-* headers (set false only if Slive is the edge server).
 const TRUST_PROXY = process.env.TRUST_PROXY !== 'false';
 
@@ -53,6 +59,7 @@ module.exports = {
   SOURCE_REFRESH_MIN,
   TOKEN_REFRESH_BEFORE,
   MANIFEST_CACHE_TTL,
+  FOLLOW_VARIANT,
   TRUST_PROXY,
   MAX_REDIRECTS,
 };
