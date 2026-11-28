@@ -3,8 +3,8 @@
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
-const HttpsProxyAgent = require('https-proxy-agent');
-const HttpProxyAgent = require('http-proxy-agent');
+const HttpsProxyAgent = require('https-proxy-agent').HttpsProxyAgent || require('https-proxy-agent');
+const HttpProxyAgent = require('http-proxy-agent').HttpProxyAgent || require('http-proxy-agent');
 const { UPSTREAM_PROXY, MAX_REDIRECTS } = require('./config');
 
 let _agentCache = null;
