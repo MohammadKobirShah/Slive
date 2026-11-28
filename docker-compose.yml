@@ -1,0 +1,18 @@
+services:
+  slive:
+    build: .
+    image: slive:latest
+    container_name: slive
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - UPSTREAM_PROXY=http://20.235.56.94:8080
+      - SOURCE_PLAYLIST_URL=https://premiumplugx.com/sony2/playlist.php?m3u
+      # - AUTH_TOKEN=mysecret
+      - MANIFEST_CACHE_TTL=5000
+      - SOURCE_REFRESH_MIN=20
+      - TRUST_PROXY=true
+    # If you prefer a .env file, drop the environment block above and use:
+    # env_file: .env

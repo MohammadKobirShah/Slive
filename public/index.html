@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Slive — IPTV Relay</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
+<style>
+  :root { --bg:#0e1116; --panel:#161b22; --acc:#e50914; --fg:#e6edf3; --mut:#8b949e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:14px 18px; background:var(--panel); border-bottom:1px solid #222; display:flex; align-items:center; gap:14px; }
+  header h1 { margin:0; font-size:18px; letter-spacing:.5px; }
+  header h1 span { color:var(--acc); }
+  .wrap { display:grid; grid-template-columns:320px 1fr; gap:0; height:calc(100vh - 56px); }
+  .side { background:var(--panel); border-right:1px solid #222; overflow:auto; }
+  .search { padding:10px; position:sticky; top:0; background:var(--panel); border-bottom:1px solid #222; }
+  .search input { width:100%; padding:8px 10px; border-radius:8px; border:1px solid #333; background:#0d1117; color:var(--fg); }
+  .group { padding:6px 14px; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--mut); background:#11161d; position:sticky; top:53px; }
+  .ch { padding:9px 14px; cursor:pointer; border-bottom:1px solid #1b2128; display:flex; gap:10px; align-items:center; }
+  .ch:hover { background:#1c232c; }
+  .ch.active { background:#232c36; }
+  .ch img { width:34px; height:34px; border-radius:6px; object-fit:cover; background:#222; }
+  .ch .nm { font-weight:600; }
+  .main { padding:18px; overflow:auto; }
+  video { width:100%; background:#000; border-radius:10px; aspect-ratio:16/9; }
+  .meta { color:var(--mut); margin:10px 0 4px; }
+  .bar { margin-top:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .pill { background:#21262d; border:1px solid #30363d; padding:5px 10px; border-radius:999px; color:var(--mut); }
+  .copy { cursor:pointer; }
+  .token { padding:10px 14px; background:#1a1414; border-bottom:1px solid #332; }
+  .token input { padding:7px 9px; border-radius:7px; border:1px solid #444; background:#0d1117; color:var(--fg); width:260px; }
+  .empty { color:var(--mut); padding:40px; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SL<span>IVE</span> Relay</h1>
+  <span class="pill" id="proxypill">proxy: …</span>
+  <span class="pill" id="countpill">channels: …</span>
+</header>
+
+<div id="tokenbar" class="token" style="display:none">
+  <label>Access token: </label>
+  <input id="token" placeholder="paste token" />
+  <button onclick="loadChannels()">Load</button>
+</div>
+
+<div class="wrap">
+  <div class="side">
+    <div class="search"><input id="q" placeholder="Search channels…" oninput="render()" /></div>
+    <div id="list"><div class="empty">Loading…</div></div>
+  </div>
+  <div class="main">
+    <video id="v" controls autoplay></video>
+    <div class="meta" id="meta">Select a channel on the left.</div>
+    <div class="bar">
+      <span class="pill copy" onclick="copyM3U()">📋 Copy M3U URL</span>
+      <span class="pill" id="statuspill">idle</span>
+    </div>
+  </div>
+</div>
+
+<script>
+let CHANNELS = [];
+let activeId = null;
+let hls = null;
+
+function tokenParam() {
+  const t = document.getElementById('token').value.trim();
+  return t ? ('?token=' + encodeURIComponent(t)) : '';
+}
+
+async function loadChannels() {
+  const list = document.getElementById('list');
+  list.innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const r = await fetch('/api/channels' + tokenParam());
+    if (r.status === 403) { document.getElementById('tokenbar').style.display='block'; list.innerHTML='<div class="empty">Token required — enter it above.</div>'; return; }
+    const data = await r.json();
+    CHANNELS = data.channels || [];
+    document.getElementById('proxypill').textContent = 'proxy: ' + (data.proxy || '?');
+    document.getElementById('countpill').textContent = 'channels: ' + CHANNELS.length;
+    render();
+  } catch (e) {
+    list.innerHTML = '<div class="empty">Error: ' + e.message + '</div>';
+  }
+}
+
+function render() {
+  const q = document.getElementById('q').value.toLowerCase();
+  const list = document.getElementById('list');
+  list.innerHTML = '';
+  const groups = {};
+  const flat = CHANNELS.filter(c => c.name.toLowerCase().includes(q) || (c.group||'').toLowerCase().includes(q));
+  flat.forEach(c => { (groups[c.group] = groups[c.group] || []).push(c); });
+  Object.keys(groups).sort().forEach(g => {
+    const h = document.createElement('div'); h.className='group'; h.textContent=g; list.appendChild(h);
+    groups[g].forEach(c => {
+      const d = document.createElement('div'); d.className='ch'+(c.id===activeId?' active':'');
+      d.onclick = () => play(c, d);
+      d.innerHTML = (c.logo?`<img src="${c.logo}" onerror="this.style.visibility='hidden'"/>`:'<div style="width:34px"></div>') + `<div class="nm">${c.name}</div>`;
+      list.appendChild(d);
+    });
+  });
+  if (!flat.length) list.innerHTML = '<div class="empty">No channels.</div>';
+}
+
+function play(c, el) {
+  activeId = c.id;
+  document.querySelectorAll('.ch').forEach(e => e.classList.remove('active'));
+  if (el) el.classList.add('active');
+  const v = document.getElementById('v');
+  document.getElementById('meta').textContent = c.name + ' — ' + c.group;
+  if (hls) { hls.destroy(); hls = null; }
+  const url = c.url + (c.url.includes('?') ? '&' : '?') + (document.getElementById('token').value.trim() ? 'token='+encodeURIComponent(document.getElementById('token').value.trim()) : '');
+  if (Hls.isSupported()) {
+    hls = new Hls({ lowLatencyMode:true, xhrSetup:(x,r)=>{ if(document.getElementById('token').value.trim()){ const u=new URL(r,location.href); u.searchParams.set('token',document.getElementById('token').value.trim()); r=u.toString(); } } });
+    hls.loadSource(c.url);
+    hls.attachMedia(v);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
+    hls.on(Hls.Events.ERROR, (e,d) => { document.getElementById('statuspill').textContent='hls error: '+d.details; });
+  } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+    v.src = c.url; v.play().catch(()=>{});
+  } else {
+    document.getElementById('statuspill').textContent='hls.js not supported';
+  }
+}
+
+function copyM3U() {
+  const url = location.origin + '/playlist.m3u' + tokenParam();
+  navigator.clipboard.writeText(url).then(()=>{ document.getElementById('statuspill').textContent='M3U URL copied'; });
+}
+
+loadChannels();
+</script>
+</body>
+</html>
